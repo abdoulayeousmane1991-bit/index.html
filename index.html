@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Analyse des tirages</title>
+<style>
+body{margin:0;font:15px system-ui,sans-serif;background:#12151c;color:#e8eaf0}
+header{padding:10px 12px;background:#1b2030}
+h1{font-size:17px;margin:0 0 4px}
+#sig{font-size:12px;color:#9aa4bd}
+nav{display:flex;overflow-x:auto;gap:6px;padding:8px}
+nav button{white-space:nowrap;background:#222a3d;color:#e8eaf0;border:0;border-radius:8px;padding:8px 10px}
+nav button.on{background:#3b5bdb}
+main{padding:0 10px 60px}
+.card{background:#1b2030;border-radius:10px;padding:10px 12px;margin:10px 0}
+.card h2{font-size:15px;margin:0 0 6px}
+.tw{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:13px}
+td,th{padding:4px 6px;border-bottom:1px solid #2b3350;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+td:first-child,th:first-child{text-align:left;white-space:normal}
+.ok{color:#6fcf97}.warn{color:#f2b84b}.mut{color:#9aa4bd;font-size:12px}
+textarea,input{width:100%;box-sizing:border-box;background:#0e1117;color:#e8eaf0;border:1px solid #2b3350;border-radius:6px;padding:8px;margin:4px 0;font:inherit}
+button.act{background:#3b5bdb;color:#fff;border:0;border-radius:8px;padding:9px 12px;margin:4px 4px 4px 0}
+button.sec{background:#3a4260}
+</style></head>
+<body>
+<header><h1>Analyse des tirages</h1><div id="sig">…</div></header>
+<nav id="nav"></nav><main id="view"></main>
+<script>
+"use strict";
+const $=i=>document.getElementById(i);
+const nf=(x,d=0)=>x.toLocaleString('fr-FR',{minimumFractionDigits:d,maximumFractionDigits:d});
+const fp=p=>p<1e-4?p.toExponential(1).replace('.',','):nf(p,3);
+let T=[],J=[],R=null,tab='synth',msg='';
+
+/* ---------- stockage ---------- */
+function load(){try{T=JSON.parse(localStorage.getItem('tirages_v1')||'[]');J=JSON.parse(localStorage.getItem('journal_v1')||'[]');}catch(e){T=[];J=[];}}
+function save(){try{localStorage.setItem('tirages_v1',JSON.stringify(T));localStorage.setItem('journal_v1',JSON.stringify(J));}catch(e){msg='⚠️ Stockage impossible : '+e.message;}}
+
+/* ---------- dates ---------- */
+const dms=d=>Date.parse(d+'T00:00:00Z');
+const addDays=(d,k)=>new Date(dms(d)+k*864e5).toISOString().slice(0,10);
+const today=()=>new Date().toISOString().slice(0,10);
+
+/* ---------- import ---------- */
+function parse(txt){
+  const re=/(\d{4})-(\d{2})-(\d{2})|(\d{1,2})\/(\d{1,2})\/(\d{4})/g;
+  const idx=[];let m;
+  while((m=re.exec(txt))){
+    const d=m[1]?`${m[1]}-${m[2]}-${m[3]}`:`${m[6]}-${m[5].padStart(2,'0')}-${m[4].padStart(2,'0')}`;
+    idx.push({d,s:m.index,e:re.lastIndex});
+  }
+  const out=[],bad=[];
+  idx.forEach((x,i)=>{
+    const seg=txt.slice(x.e,i+1<idx.length?idx[i+1].s:txt.length);
+    const all=(seg.match(/\d+/g)||[]).map(Number);
+    const nums=all.slice(0,5);
+    const ok=nums.length===5&&nums.every(n=>n>=1&&n<=90)&&new Set(nums).size===5;
+    if(ok){out.push({d:x.d,n:nums.sort((a,b)=>a-b)});if(all.length>5)bad.push(x.d+' (nombres en trop ignorés)');}
+    else bad.push(x.d+' ('+all.length+' nombres)');
+  });
+  return {out,bad};
+}
+function merge(list){
+  let add=0,dup=0;const conf=[];const map=new Map(T.map(x=>[x.d,x]));
+  list.forEach(x=>{const e=map.get(x.d);
+    if(!e){map.set(x.d,x);add++;}
+    else if(e.n.join()===x.n.join())dup++;
+    else conf.push(x.d);});
+  T=[...map.values()].sort((a,b)=>a.d<b.d?-1:a.d>b.d?1:0);
+  return {add,dup,conf};
+}
+
+/* ---------- maths ---------- */
+const LG=[0.99999999999980993,676.5203681218851,-1259.1392167224028,771.32342877765313,-176.61502916214059,12.507343278686905,-0.13857109526572012,9.9843695780195716e-6,1.5056327351493116e-7];
+function lgam(x){
+  if(x<0.5)return Math.log(Math.PI/Math.sin(Math.PI*x))-lgam(1-x);
+  x-=1;let a=LG[0];const t=x+7.5;
+  for(let i=1;i<9;i++)a+=LG[i]/(x+i);
+  return 0.5*Math.log(2*Math.PI)+(x+0.5)*Math.log(t)-t+Math.log(a);
+}
+function erfc(x){const z=Math.abs(x),t=1/(1+0.5*z);
+  const r=t*Math.exp(-z*z-1.26551223+t*(1.00002368+t*(0.37409196+t*(0.09678418+t*(-0.18628806+t*(0.27886807+t*(-1.13520398+t*(1.48851587+t*(-0.82215223+t*0.17087277)))))))));
+  return x>=0?r:2-r;}
+const pNorm2=z=>erfc(Math.abs(z)/Math.SQRT2);
+const zs=m=>{let lo=0,hi=12;for(let i=0;i<60;i++){const mid=(lo+hi)/2;if(pNorm2(mid)>0.05/m)lo=mid;else hi=mid;}return lo;};
+function binomTail(n,p,k,upper){
+  if(upper){if(k<=0)return 1;if(k>n)return 0;}else{if(k<0)return 0;if(k>=n)return 1;}
+  const lp=Math.log(p),lq=Math.log(1-p);
+  let pm=Math.exp(lgam(n+1)-lgam(k+1)-lgam(n-k+1)+k*lp+(n-k)*lq);
+  let s=pm,i=k;
+  if(upper){while(i<n){pm*=(n-i)/(i+1)*p/(1-p);i++;s+=pm;if(pm<s*1e-17)break;}}
+  else{while(i>0){pm*=i/(n-i+1)*(1-p)/p;i--;s+=pm;if(pm<s*1e-17)break;}}
+  return Math.min(1,s);
+}
+const binom2=(n,p,k)=>Math.min(1,2*Math.min(binomTail(n,p,k,true),binomTail(n,p,k,false)));
+function gammaQ(a,x){
+  if(x<=0)return 1;
+  if(x<a+1){let ap=a,sum=1/a,del=sum;
+    for(let n=0;n<1000;n++){ap++;del*=x/ap;sum+=del;if(Math.abs(del)<Math.abs(sum)*1e-14)break;}
+    return Math.max(0,1-sum*Math.exp(-x+a*Math.log(x)-lgam(a)));}
+  let b=x+1-a,c=1e300,d=1/b,h=d;
+  for(let i=1;i<1000;i++){const an=-i*(i-a);b+=2;d=an*d+b;if(Math.abs(d)<1e-300)d=1e-300;
+    c=b+an/c;if(Math.abs(c)<1e-300)c=1e-300;d=1/d;const del=d*c;h*=del;if(Math.abs(del-1)<1e-14)break;}
+  return Math.exp(-x+a*Math.log(x)-lgam(a))*h;
+}
+function holm(ps){const o=ps.map((p,i)=>[p,i]).sort((a,b)=>a[0]-b[0]);const out=[];let mx=0;
+  o.forEach(([p,i],r)=>{mx=Math.max(mx,Math.min(1,(ps.length-r)*p));out[i]=mx;});return out;}
+function rng(s){return()=>{s|=0;s=s+0x6D2B79F5|0;let t=Math.imul(s^s>>>15,1|s);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+function entropie(c,tot){let h=0;for(let n=1;n<=90;n++)if(c[n]>0){const q=c[n]/tot;h-=q*Math.log(q);}return h/Math.log(90);}
+function spec(x){
+  const N=x.length,mu=x.reduce((a,b)=>a+b,0)/N,y=x.map(v=>v-mu);
+  const v2=y.reduce((a,b)=>a+b*b,0)/N||1e-12;
+  const C=new Float64Array(N),S=new Float64Array(N);
+  for(let i=0;i<N;i++){C[i]=Math.cos(2*Math.PI*i/N);S[i]=Math.sin(2*Math.PI*i/N);}
+  const M=Math.floor((N-1)/2);let best=0,kb=1;
+  for(let k=1;k<=M;k++){let a=0,b=0;for(let t=0;t<N;t++){const j=(k*t)%N;a+=y[t]*C[j];b+=y[t]*S[j];}
+    const I=(a*a+b*b)/(N*v2);if(I>best){best=I;kb=k;}}
+  const pk=Math.exp(-best);
+  return {per:N/kb,I:best,M,pb:pk,pc:Math.min(1,-Math.expm1(M*Math.log1p(-pk)))};
+}
+
+/* ---------- stratégies ---------- */
+const WARM=200;
+const ST=[['freq','Fréquence brute (référence)'],['elan','Mécanique · élan'],['retard','Mécanique · retard'],['em','Électromagnétisme'],['thermo','Thermodynamique'],['optique','Optique (phase)']];
+function top5(score){const idx=[];for(let n=1;n<=90;n++)idx.push(n);
+  idx.sort((a,b)=>score[b]-score[a]||a-b);return idx.slice(0,5).sort((a,b)=>a-b);}
+function picks(S,D,t){
+  const c20=new Array(91).fill(0),c100=new Array(91).fill(0);
+  for(let i=Math.max(0,t-100);i<t;i++){const a=D[i];for(let j=0;j<5;j++){c100[a[j]]++;if(i>=t-20)c20[a[j]]++;}}
+  const n20=Math.min(20,t),n100=Math.min(100,t);
+  const sc={freq:[],elan:[],retard:[],em:[],thermo:[],optique:[]};
+  const prev=t>0?D[t-1]:[];
+  for(let n=1;n<=90;n++){
+    const gap=t-S.last[n];
+    sc.freq[n]=S.cnt[n];
+    sc.elan[n]=n20?c20[n]/n20-c100[n]/n100:0;
+    sc.retard[n]=gap;
+    let e=0;for(const m of prev)if(m!==n)e+=S.co[n*91+m]/Math.max(1,S.cnt[m]);
+    sc.em[n]=e;
+    sc.thermo[n]=-c100[n]+gap*1e-6;
+    sc.optique[n]=S.cnt[n]>0?-Math.abs(gap/(t/S.cnt[n])-1):-9;
+  }
+  const o={};for(const k in sc)o[k]=top5(sc[k]);return o;
+}
+function upd(S,a,t){for(let i=0;i<5;i++){S.cnt[a[i]]++;S.last[a[i]]=t;
+  for(let j=0;j<5;j++)if(i!==j)S.co[a[i]*91+a[j]]++;}}
+
+/* ---------- LE calcul unique ---------- */
+function analyser(T){
+  const N=T.length,D=T.map(x=>x.n);
+  const R={N,last:N?T[N-1].d:null,el:[],pr:[],fam:[],bt:[],prop:null,ne:0};
+  if(N<30)return R;
+  const S={cnt:new Array(91).fill(0),last:new Array(91).fill(-1),co:new Int32Array(91*91)};
+  const hits={};ST.forEach(([k])=>hits[k]=0);let ne=0;
+  for(let t=0;t<N;t++){
+    if(t>=WARM){const P=picks(S,D,t);ne++;
+      ST.forEach(([k])=>{let h=0;for(const n of P[k])if(D[t].includes(n))h++;hits[k]+=h;});}
+    upd(S,D[t],t);
+  }
+  R.prop=picks(S,D,N);R.ne=ne;
+  const cnt=S.cnt;
+  /* Mécanique */
+  const W=Math.min(100,N),p=5/90,E=W*p,sd=Math.sqrt(W*p*(1-p));R.W=W;
+  for(let n=1;n<=90;n++){let k=0;for(let i=N-W;i<N;i++)if(D[i].includes(n))k++;
+    const pb=binom2(W,p,k);
+    R.el.push({n,k,E,z:(k-E)/sd,pb,pc:Math.min(1,90*pb),gap:S.last[n]<0?N:N-1-S.last[n]});}
+  R.el.sort((a,b)=>a.pb-b.pb||Math.abs(b.z)-Math.abs(a.z));
+  /* Couplages */
+  const q=20/(90*89);
+  for(let a=1;a<90;a++)for(let b=a+1;b<=90;b++){
+    const k=S.co[a*91+b],pb=binom2(N,q,k);
+    const pa=cnt[a]/N,pbb=cnt[b]/N,den=Math.sqrt(pa*(1-pa)*pbb*(1-pbb));
+    R.pr.push({a,b,k,E:N*q,z:(k-N*q)/Math.sqrt(N*q*(1-q)),pb,r:den>0?(k/N-pa*pbb)/den:0});}
+  R.pr.sort((x,y)=>x.pb-y.pb||Math.abs(y.z)-Math.abs(x.z));
+  /* χ² (sans remise) */
+  let s=0;for(let n=1;n<=90;n++){const e=N*p;s+=(cnt[n]-e)**2/(N*p*(1-p));}
+  const x=s*89/90;R.chi={x,p:gammaQ(89/2,x/2)};
+  /* Entropie */
+  if(N>=50){
+    const c=new Array(91).fill(0);for(let i=N-50;i<N;i++)D[i].forEach(n=>c[n]++);
+    const H=entropie(c,250),rnd=rng(12345),SIM=3000,Hs=[],pool=Array.from({length:90},(_,i)=>i+1);
+    for(let sm=0;sm<SIM;sm++){const cc=new Array(91).fill(0);
+      for(let d=0;d<50;d++)for(let i=0;i<5;i++){const j=i+Math.floor(rnd()*(90-i));
+        [pool[i],pool[j]]=[pool[j],pool[i]];cc[pool[i]]++;}
+      Hs.push(entropie(cc,250));}
+    const mu=Hs.reduce((a,b)=>a+b,0)/SIM,sg=Math.sqrt(Hs.reduce((a,b)=>a+(b-mu)**2,0)/SIM);
+    const lo=(Hs.filter(h=>h<=H).length+1)/(SIM+1),hi=(Hs.filter(h=>h>=H).length+1)/(SIM+1);
+    R.ent={H,mu,sd:sg,z:(H-mu)/sg,pb:Math.min(1,2*Math.min(lo,hi)),sims:SIM};
+  }
+  /* Spectre */
+  R.sp1=spec(D.map(a=>a.reduce((u,v)=>u+v,0)));
+  R.sp2=spec(D.map(a=>a.filter(v=>v>45).length));
+  /* Backtest */
+  if(ne>=30){
+    const E0=25/90,sd1=Math.sqrt(5*(5/90)*(85/90)*(85/89));
+    R.bt=ST.map(([k,l])=>{const mean=hits[k]/ne,z=(mean-E0)/(sd1/Math.sqrt(ne)),pb=pNorm2(z);
+      return {k,l,mean,z,pb,pc:Math.min(1,6*pb)};});
+  }
+  /* Familles + une seule correction globale (Holm) */
+  const add=(lab,m,pb,pc)=>R.fam.push({lab,m,pb,pc:pc===undefined?Math.min(1,m*pb):pc});
+  add('Mécanique · meilleur numéro (fenêtre '+W+')',90,R.el[0].pb);
+  add('Électromagnétisme · meilleure paire',R.pr.length,R.pr[0].pb);
+  if(R.ent)add('Thermodynamique · entropie 50 tirages',1,R.ent.pb);
+  add('Spectre · somme des numéros',R.sp1.M,R.sp1.pb,R.sp1.pc);
+  add('Spectre · numéros > 45',R.sp2.M,R.sp2.pb,R.sp2.pc);
+  add('Statistique · uniformité χ²',1,R.chi.p);
+  if(R.bt.length){const b=R.bt.slice().sort((u,v)=>u.pb-v.pb)[0];add('Backtest · meilleure stratégie ('+b.l+')',6,b.pb);}
+  const ph=holm(R.fam.map(f=>f.pc));R.fam.forEach((f,i)=>f.ph=ph[i]);
+  return R;
+}
+
+/* ---------- affichage ---------- */
+const card=(t,b)=>`<div class="card"><h2>${t}</h2>${b}</div>`;
+const tbl=(h,r)=>`<div class="tw"><table><tr>${h.map(x=>`<th>${x}</th>`).join('')}</tr>${r.map(x=>`<tr>${x.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')}</table></div>`;
+const needData=()=>card('Pas assez de données','Importe ton historique dans l’onglet Données (au moins 30 tirages, idéalement plus de 250).');
+const nextDate=()=>R&&R.last?addDays(R.last,1):today();
+const srcLab=s=>(ST.find(x=>x[0]===s)||[0,'Mes numéros'])[1];
+
+function rSynth(){
+  if(R.N<30)return needData();
+  const rows=R.fam.map(f=>[f.lab,fp(f.pb),nf(f.m),fp(f.pc),fp(f.ph),f.ph<0.05?'<span class=warn>⚠️ écart notable</span>':'<span class=ok>hasard</span>']);
+  return card('Tous les tests, une seule règle',tbl(['Test','p brute','m','p corrigée','p global (Holm)','Lecture'],rows)+
+  `<p class=mut>p brute = p exacte du meilleur résultat. m = nombre de numéros, paires ou stratégies testés. p corrigée = min(1, m × p brute). Puis une seule correction globale (Holm) sur les ${R.fam.length} tests. Un écart « notable » (p global &lt; 0,05) est à revérifier sur des tirages futurs ; il ne dit rien du prochain tirage.</p>`);
+}
+function rMeca(){
+  if(!R.el.length)return needData();
+  const rows=R.el.slice(0,10).map(x=>[x.n,x.k>x.E?'▲':'▼',x.k+' / '+nf(x.E,1),nf(x.z,2),fp(x.pb),fp(x.pc),x.gap]);
+  const hot=R.el.slice().sort((a,b)=>b.k-a.k||a.n-b.n).slice(0,8).map(x=>`n°${x.n} (${x.k})`).join(' · ');
+  const cold=R.el.slice().sort((a,b)=>a.k-b.k||a.n-b.n).slice(0,8).map(x=>`n°${x.n} (${x.k})`).join(' · ');
+  return card('Élan · fenêtre de '+R.W+' tirages',tbl(['N°','','Sorties / attendu','z (indicatif)','p brute exacte','p corrigée ×90','Écart actuel (tirages)'],rows)+
+  `<p class=mut>Test binomial exact bilatéral (n=${R.W}, p=5/90). z et p viennent du même calcul ; c’est la p exacte qui décide. Seuil indicatif |z| &gt; ${nf(zs(90),2)} (Bonferroni sur 90). Fenêtre fixe : en essayer plusieurs multiplierait les tests.</p>`)+
+  card('Plus / moins sortis',`<div>🔥 ${hot}</div><div>❄️ ${cold}</div>`);
+}
+function rCoup(){
+  if(!R.pr.length)return needData();
+  const m=R.pr.length;
+  const rows=R.pr.slice(0,8).map(x=>[x.a+' – '+x.b,x.k+' / '+nf(x.E,1),nf(x.r,3),nf(x.z,2),fp(x.pb),fp(Math.min(1,m*x.pb))]);
+  return card(nf(m)+' paires testées',tbl(['Paire','Co-sorties / attendu','r','z','p brute exacte','p corrigée'],rows)+
+  `<p class=mut>Test binomial exact des co-sorties (probabilité de sortir ensemble = 20/(90×89)). Corrélation attendue sans remise ≈ −1/89. Seuil indicatif |z| &gt; ${nf(zs(m),2)}. Sur ${nf(m)} paires, un z de 3,5 est attendu par hasard.</p>`);
+}
+function rThermo(){
+  if(R.N<30)return needData();
+  let h='';
+  if(R.ent)h+=card('Entropie des 50 derniers tirages',`<b>${nf(R.ent.H*100,2)} %</b> contre ${nf(R.ent.mu*100,2)} % ± ${nf(R.ent.sd*100,2)} attendu (${nf(R.ent.sims)} tirages simulés, graine fixe).<br>z = ${nf(R.ent.z,2)} · p exacte simulée = ${fp(R.ent.pb)}`);
+  h+=card('Uniformité des fréquences (χ², sans remise)',`χ² = ${nf(R.chi.x,2)} pour 89 ddl · p = ${fp(R.chi.p)}<p class=mut>Test statistique, pas un contrôle de données.</p>`);
+  return h;
+}
+function rSpec(){
+  if(!R.sp1)return needData();
+  const f=(t,s)=>`<div><b>${t}</b> : pic à une période ≈ ${nf(s.per,1)} tirages · p corrigée = ${fp(s.pc)} (maximum sur ${nf(s.M)} fréquences)</div>`;
+  return card('Périodogramme',f('Somme des numéros',R.sp1)+f('Nombre de n° > 45',R.sp2)+'<p class=mut>Sous le hasard, puissance/variance suit une loi Exp(1) ; la p est corrigée du maximum.</p>');
+}
+function rBt(){
+  if(!R.bt.length)return card('Backtest','Il faut plus de '+(WARM+30)+' tirages.');
+  const rows=[['Hasard pur (théorique)',nf(25/90,3),'—','—','—']].concat(
+    R.bt.map(b=>[b.l,nf(b.mean,3),nf(b.z,2),fp(b.pb),fp(b.pc)]));
+  return card('Backtest walk-forward · '+nf(R.ne)+' tirages testés',tbl(['Stratégie','Bons n° / tirage','z','p brute','p corrigée ×6'],rows)+
+  `<p class=mut>Chaque stratégie propose 5 numéros avec les seuls tirages précédents (aucune fuite). Les ${WARM} premiers tirages servent de rodage. Seuil indicatif |z| &gt; ${nf(zs(6),2)} (Bonferroni sur 6).</p>`);
+}
+function pct(p){let v=(p*100).toPrecision(4);if(v.includes('e'))v=(p*100).toExponential(3);return v.replace('.',',')+' %';}
+function hyper(){
+  const C=(n,k)=>{let r=1;for(let i=1;i<=k;i++)r=r*(n-k+i)/i;return Math.round(r);};
+  const tot=C(90,5);
+  return tbl(['Bons n°','Probabilité','1 sur'],[0,1,2,3,4,5].map(k=>{const p=C(5,k)*C(85,5-k)/tot;const inv=1/p;
+    return [k,pct(p),inv<10?nf(inv,2):nf(Math.round(inv))];}))+`<p class=mut>${nf(tot)} combinaisons au total.</p>`;
+}
+function rJour(){
+  if(!R.prop)return needData();
+  const nd=nextDate();
+  let h=card('Propositions pour le tirage du '+nd,
+    `<div class=mut>Calculées avec les ${nf(R.N)} tirages jusqu’au ${R.last}. Enregistre AVANT le tirage : une entrée enregistrée n’est jamais recalculée.</div>`+
+    tbl(['Méthode','Numéros',''],ST.map(([k,l])=>[l,R.prop[k].join(' · '),`<button class="act" onclick="saveProp('${k}')">Enregistrer</button>`])));
+  h+=card('Mes numéros (stockés à part, jamais lus par les calculs)',
+    `<input id="jd" value="${nd}"><input id="jn" placeholder="ex : 18 81 (1 à 10 numéros)"><button class="act" onclick="savePerso()">Enregistrer</button>`);
+  const byDate=new Map(T.map(x=>[x.d,x.n]));
+  const rows=J.slice().sort((a,b)=>a.cible<b.cible?1:a.cible>b.cible?-1:0).map(e=>{
+    const d=byDate.get(e.cible),hh=d?e.nums.filter(n=>d.includes(n)).length:null;
+    return {e,k:e.nums.length,h:hh};});
+  if(rows.length){
+    h+=card('Journal',tbl(['Date visée','Source','Numéros','Bons n°',''],rows.slice(0,40).map(r=>[r.e.cible,srcLab(r.e.src),r.e.nums.join(' · '),r.h===null?'en attente':r.h,
+      r.h===null?`<button class="act sec" onclick="delJ('${r.e.src}','${r.e.cible}')">✕</button>`:''])));
+    const g={};rows.filter(r=>r.h!==null).forEach(r=>{const o=g[r.e.src]||(g[r.e.src]={n:0,h:0,e:0,v:0});
+      o.n++;o.h+=r.h;o.e+=r.k*5/90;o.v+=r.k*(5/90)*(85/90)*(90-r.k)/89;});
+    const sr=Object.keys(g).map(s=>{const o=g[s];const z=o.v>0?(o.h-o.e)/Math.sqrt(o.v):0;
+      return [srcLab(s),o.n,o.h,nf(o.e,1),nf(z,2),fp(pNorm2(z))];});
+    if(sr.length)h+=card('Bilan par source',tbl(['Source','Tirages','Bons n°','Attendu (hasard)','z','p'],sr)+'<p class=mut>Aucune conclusion avant 100 à 200 tirages enregistrés.</p>');
+  }
+  return h+card('Probabilités exactes d’une grille de 5 numéros',hyper());
+}
+function rAud(){
+  const N=T.length;
+  const chk=[
+    ['Tirages valides (5 numéros distincts, 1..90)',T.filter(x=>!(x.n.length===5&&new Set(x.n).size===5&&x.n.every(n=>n>=1&&n<=90))).length],
+    ['Numéros non triés',T.filter(x=>x.n.some((n,i)=>i&&n<x.n[i-1])).length],
+    ['Dates en double',N-new Set(T.map(x=>x.d)).size],
+    ['Tirages consécutifs identiques',T.filter((x,i)=>i&&x.n.join()===T[i-1].n.join()).length],
+    ['Dates dans le futur (par rapport à l’horloge de ton téléphone)',T.filter(x=>x.d>today()).length]
+  ];
+  let miss=0;const ex=[];
+  for(let i=1;i<N;i++){const g=(dms(T[i].d)-dms(T[i-1].d))/864e5-1;if(g>0){miss+=g;if(ex.length<5)ex.push(addDays(T[i-1].d,1)+(g>1?' (+'+(g-1)+')':''));}}
+  chk.push(['Dates manquantes (hypothèse : un tirage par jour)'+(ex.length?' · ex. '+ex.join(', '):''),miss]);
+  const span=N?(dms(T[N-1].d)-dms(T[0].d))/864e5+1:0;
+  return card('Audit des données',tbl(['Contrôle','Résultat'],chk.map(c=>[c[0],c[1]===0?'✅ 0':'⚠️ '+nf(c[1])]))+
+   `<p class=mut>${nf(N)} tirages sur ${nf(span)} jours calendaires. À faire avant d’interpréter le moindre écart. Des dates futures signifient soit une horloge de téléphone décalée, soit des données simulées.</p>`);
+}
+function rData(){
+  const last=T.slice(-15).reverse();
+  return card('Importer',`<div class=mut>Colle un historique (n’importe quel format : une date AAAA-MM-JJ ou JJ/MM/AAAA, puis 5 numéros). Les dates déjà présentes ne sont jamais écrasées.</div>
+    <textarea id="imp" rows="6"></textarea>
+    <button class="act" onclick="doImport()">Importer</button>
+    <button class="act sec" onclick="doExport()">Exporter (copier)</button>
+    <button class="act sec" onclick="wipe()">Tout effacer</button>`)+
+  card('Ajouter un tirage',`<input id="ad" value="${nextDate()}"><input id="an" placeholder="5 numéros, ex : 4 18 36 70 81"><button class="act" onclick="addOne()">Ajouter</button>`)+
+  card('Derniers tirages',tbl(['Date','Numéros',''],last.map(x=>[x.d,x.n.join(' · '),`<button class="act sec" onclick="delT('${x.d}')">✕</button>`])));
+}
+
+/* ---------- actions ---------- */
+function doImport(){const {out,bad}=parse($('imp').value);const r=merge(out);save();
+  msg=`Importé : ${r.add} nouveaux, ${r.dup} déjà présents, ${r.conf.length} en conflit (anciens conservés)`+(bad.length?` · ${bad.length} à vérifier : ${bad.slice(0,4).join(', ')}`:'')+'.';refresh();}
+function doExport(){const t=T.map(x=>x.d+' '+x.n.join(' ')).join('\n');$('imp').value=t;try{navigator.clipboard.writeText(t);}catch(e){}msg='Export affiché dans la zone de texte (et copié si le navigateur l’autorise).';}
+function wipe(){if(confirm('Effacer tous les tirages ET le journal ?')){T=[];J=[];save();refresh();}}
+function addOne(){const d=$('ad').value,nums=($('an').value.match(/\d+/g)||[]).map(Number);
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(d)||nums.length!==5||nums.some(n=>n<1||n>90)||new Set(nums).size!==5){msg='⚠️ Date (AAAA-MM-JJ) ou 5 numéros distincts entre 1 et 90 invalides.';return render();}
+  const r=merge([{d,n:nums.sort((a,b)=>a-b)}]);save();
+  msg=r.add?'Tirage ajouté.':r.dup?'Déjà présent.':'⚠️ Cette date existe avec d’autres numéros : supprime-la d’abord.';refresh();}
+function delT(d){T=T.filter(x=>x.d!==d);save();refresh();}
+function delJ(s,c){J=J.filter(e=>!(e.src===s&&e.cible===c));save();render();}
+function saveProp(k){if(!R.prop)return;const cible=nextDate();
+  if(J.some(e=>e.src===k&&e.cible===cible)){msg='Déjà enregistré pour cette date.';return render();}
+  J.push({src:k,cible,nums:R.prop[k].slice(),n:R.N,dernier:R.last,cree:new Date().toISOString()});save();msg='Proposition enregistrée.';render();}
+function savePerso(){const cible=$('jd').value,nums=($('jn').value.match(/\d+/g)||[]).map(Number);
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(cible)||!nums.length||nums.length>10||nums.some(n=>n<1||n>90)||new Set(nums).size!==nums.length){msg='⚠️ Date ou numéros invalides (1 à 10 numéros distincts entre 1 et 90).';return render();}
+  if(T.some(x=>x.d===cible)){msg='⚠️ Ce tirage est déjà connu : une prévision doit être enregistrée avant.';return render();}
+  J.push({src:'perso',cible,nums,n:R.N,dernier:R.last,cree:new Date().toISOString()});save();msg='Enregistré.';render();}
+const TABS=[['synth','📊 Synthèse',rSynth],['meca','⚙️ Mécanique',rMeca],['coup','🔗 Couplages',rCoup],['thermo','🌡️ Entropie / χ²',rThermo],['spec','〰️ Spectre',rSpec],['bt','🧪 Backtest',rBt],['jour','📒 Journal',rJour],['aud','🔎 Audit',rAud],['data','💾 Données',rData]];
+function go(i){tab=i;render();}
+function render(){
+  $('nav').innerHTML=TABS.map(([i,l])=>`<button class="${i===tab?'on':''}" onclick="go('${i}')">${l}</button>`).join('');
+  $('sig').textContent=R?`${nf(R.N)} tirages · dernier : ${R.last||'—'} · calculé à froid`:'…';
+  const f=TABS.find(t=>t[0]===tab)[2];
+  let body;try{body=f();}catch(e){body=card('Erreur','<span class=warn>'+e.message+'</span>');}
+  $('view').innerHTML=(msg?`<div class="card warn">${msg}</div>`:'')+body;msg='';
+}
+function refresh(){$('sig').textContent='Calcul…';setTimeout(()=>{try{R=analyser(T);}catch(e){R={N:T.length,last:null,el:[],pr:[],fam:[],bt:[],prop:null,ne:0};msg='Erreur de calcul : '+e.message;}render();},30);}
+load();render();refresh();
+</script></body></html>
